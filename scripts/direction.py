@@ -67,6 +67,23 @@ PAIRING_REGISTERS = {"light-precision": {"rational", "technical", "quiet", "futu
                      "bold-colour": {"loud", "retro", "cultural"}, "expressive": {"loud", "retro", "cultural", "crafted"}}
 OPEN_GENRES = {"saas": 3, "ai": 3, "devtool": 2, "finance": 2, "brand": 2, "ecommerce": 1, "hospitality": 1, "food-drink": 1, "culture": 1, "education": 1, "health": 1}
 FILLER = set("build make create design website site landing page home homepage web a an the for my our me i im it its with and of to in on that clean modern good nice great best high quality looks feels like".split())
+# Words about the page or the request. Whatever survives them is what the brief is about.
+NOT_SUBJECT = FILLER | set("""
+    a about after again all also am an another any are as at be been but by can could did do does doing done dont either else even every everything from get gets getting
+    give gives go going got had has have he her here him his how if into is isnt just keep let lets may maybe more most much must need needs no not now of off ok okay once one only or other our out over own
+    please pls put really same say see seem seems she should show so some something still such than then there these they thing things this those through too try trying under until up us use used uses using
+    very want wanna was we were what when where which while who why will would yes yet you your youre hey hi hello
+    code coded codes coding build builds building built make makes making made create creates creating created generate generates generating write writes writing draft mock mockup prototype redesign
+    design designs designed designing test tests testing ship shipping
+    website websites web webpage webpages site sites page pages landing homepage homepages app apps application store shop startup company companies business businesses brand platform portfolio dashboard product
+    stunning beautiful gorgeous pretty elegant sleek slick polished simple minimal minimalist premium professional luxury fancy bold loud dark light black white colourful colorful bright fresh sharp
+    awesome amazing insane sick dope cool neat lovely perfect excellent world-class top-tier award award-winning winning production production-grade grade new old simple single one-page full big small
+    ui ux layout typography typographic font fonts icon icons component components compoenents animation animations animated motion 3d responsive interactive scroll scrolling hero section sections footer nav
+    personal style styled styles look feel vibe aesthetic inspired inspiration similar generic template templatey templates slop natural craft element elements detail details skill review reviews
+    """.split())
+PAGE_WORD = r"websites?|web site|sites?|landing pages?|landing|homepage|home page|web ?pages?|pages?|apps?|stores?|shops?|startup|company|business|brand|platform|portfolio|dashboard"
+TLDS = "com|io|ai|app|co|org|net|dev|gg|tv|so|xyz"
+CLAUSE_END = r"\b(?:but|that|which|with|using|use|so|it|have|has|where|and|in the style|inspired|like)\b"
 NOT_PORTFOLIO = {"section.team", "section.pricing-table", "section.logo-wall", "section.comparison-table", "section.integrations"}
 SOFTWARE_ONLY = {"section.integrations", "section.logo-wall", "section.changelog"}
 PLACE = {"food-drink", "hospitality", "local-business"}  # somewhere you can walk into
@@ -190,13 +207,46 @@ def legible(muted, text, bg):
 def model_site(brief, plans):
     """A brief that says 'like Linear' or 'Stripe style' has named its model, so use that real page rather than a random one."""
     text = brief.lower()
-    said = re.findall(r"(?:like|inspired by|style of|similar to|feel of|look of|vibe of)\s+(?:a |an |the )?([a-z0-9.-]+)", text) + re.findall(r"([a-z0-9.-]+)[- ](?:like|style|inspired|esque)\b", text)
+    said = re.findall(r"(?:like|inspired by|style of|similar to|feel of|look of|vibe of)\s+(?:like\s+)?(?:a |an |the )?([a-z0-9.-]+)", text) + re.findall(r"([a-z0-9.-]+)[- ](?:like|style|inspired|esque)\b", text)
     names = {p["name"].lower(): p for p in plans if " " not in p["name"] and len(p["name"]) >= 4}
     for word in said:
-        close = difflib.get_close_matches(word.strip(".-"), list(names), n=1, cutoff=.84)
+        close = difflib.get_close_matches(re.sub(rf"\.(?:{TLDS})$", "", word.strip(".-")), list(names), n=1, cutoff=.84)
         if close:
             return names[close[0]]
     return None
+
+
+def known_sites(refs):
+    """Names the corpus knows, so 'like framer.com' is treated as a design reference and not as the business."""
+    out = set()
+    for r in refs:
+        out.add(re.sub(r"[^a-z0-9]", "", r["name"].lower().split()[0]))
+        host = re.sub(r"^https?://(www\.)?", "", r.get("url", "")).split("/")[0].split(".")[0]
+        if host:
+            out.add(host.lower())
+    return out
+
+
+def subject_of(brief, known, model=None):
+    """What the brief is about, in its own words, or None for a brief that names nothing. Returns (subject, site)."""
+    text = re.sub(r"[^a-z0-9&'.\s-]", " ", brief.lower())
+    for domain, root in re.findall(rf"\b(([a-z0-9-]+)\.(?:{TLDS}))\b", text):
+        if root.replace("-", "") not in known:
+            return root.replace("-", " "), domain
+    text = text.replace(".", " ")
+    drop = NOT_SUBJECT | ({model} if model else set())
+
+    def clean(chunk):
+        kept = [w.strip("'-") for w in re.findall(r"[a-z0-9&'-]+", re.split(CLAUSE_END, chunk)[0])]
+        kept = [w for w in kept if len(w) > 1 and w not in drop and not (model and difflib.SequenceMatcher(None, w, model).ratio() >= .84)]
+        return " ".join(kept)
+
+    found = [clean(m.group(1)) for m in re.finditer(rf"\b(?:{PAGE_WORD})\s+(?:for|about|selling|on)\s+((?:[a-z0-9&'-]+\s*){{1,6}})", text)]
+    found += [clean(m.group(1)) for m in re.finditer(r"\b(?:for|tracking)\s+((?:[a-z0-9&'-]+\s*){1,5})", text)]
+    found += [clean(m.group(1)) for m in re.finditer(rf"\b((?:[a-z0-9&'-]+\s+){{1,3}})(?:{PAGE_WORD})\b", text)]
+    found += [clean(m.group(1)) for m in re.finditer(r"\b(?:a|an)\s+((?:[a-z0-9&'-]+\s+){1,3})(?:like|similar to|inspired by|in the style of)\b", text)]
+    found = [f for f in found if f]
+    return (max(found, key=len), None) if found else (None, None)
 
 
 def pairing_systems(pairings, fonts, registers, expressive):
@@ -244,8 +294,11 @@ def deal(brief, seed, surface=None, register=None, explore=False, no_images=Fals
 
     genre = guess(brief, GENRE_WORDS, "saas")
     words = set(re.findall(r"[a-z][a-z-]+", brief.lower().replace("non profit", "nonprofit")))
-    named = any(words & set(v.split()) for v in GENRE_WORDS.values())
-    if not named:  # no business in the brief, so deal one: a page about nothing in particular is the safest and weakest page there is
+    in_vocab = any(words & set(v.split()) for v in GENRE_WORDS.values())
+    modelled = model_site(brief, plans)
+    subject, site = subject_of(brief, known_sites(refs), modelled["name"].lower() if modelled else None)
+    named = in_vocab or bool(subject)
+    if not in_vocab:  # the look comes from the wider corpus, and if nothing was named the business is dealt too: a page about nothing is the weakest page there is
         genre = pick(rng, list(OPEN_GENRES), lambda g: OPEN_GENRES[g])[0]
     surface = surface or guess(brief, SURFACE_WORDS, "landing")
     if surface == "app" and re.search(r"\b(website|web site|site|landing|homepage|home page|marketing)\b", brief.lower()):
@@ -486,7 +539,7 @@ def deal(brief, seed, surface=None, register=None, explore=False, no_images=Fals
               "variants": [s["variant"] for s in sections + system]}
     floor = HEIGHTS.get(surface)
     return {"seed": seed, "genre": genre, "surface": surface, "register": register, "lead": lead, "modelled": bool(modelled), "references": chosen, "type_system": type_system, "palette": {"from": source["name"], "palette": palette}, "no_images": no_images, "renderer": bool(renderer),
-            "voice": voice, "shape": shape, "sections": sections, "system": system, "angle": angle, "named": named, "coach": coach, "examples": examples, "minHeight": floor[0] if floor else None, "heightRange": floor[1] if floor else None}, record
+            "voice": voice, "shape": shape, "sections": sections, "system": system, "angle": angle, "named": named, "subject": subject, "site": site, "coach": coach, "examples": examples, "minHeight": floor[0] if floor else None, "heightRange": floor[1] if floor else None}, record
 
 
 def load_folder(name):
@@ -556,6 +609,12 @@ def render(d):
         guide = ROOT / "references" / "gpt.md"
         if guide.exists():
             out += [re.sub(r"^# Coaching for GPT models\n+", "## Read this first\n\n", guide.read_text()).replace("\n## ", "\n### ").replace("### Read this first", "## Read this first"), ""]
+    if d.get("subject"):
+        out += ["## The business", ""]
+        if d.get("site"):
+            out += [f"The brief models this page on {d['site']}, so the business is the same kind of product: **{d['subject']}**. Invent your own brand for it. Take the job, the audience and what works, never its name, logo, colours or copy.", ""]
+        else:
+            out += [f"The brief names it: **{d['subject']}**. Keep that business, and invent only what it leaves open: a name, a place, a price, a point of view.", ""]
     a = d.get("angle")
     if a:
         if not d.get("named"):
